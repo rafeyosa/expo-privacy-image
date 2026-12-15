@@ -1,7 +1,12 @@
 package expo.modules.privacyimage
 
+import android.app.Activity
+import android.app.Application
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
+import android.os.Bundle
 import android.view.ViewGroup
-import android.view.ViewTreeObserver
+import android.widget.FrameLayout
 import android.widget.ImageView
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
@@ -15,8 +20,11 @@ class PrivacyImageModule : Module() {
     get() = safeCurrentActivity ?: throw Exceptions.MissingActivity()
 
   private var overlayView: ImageView? = null
-  private var focusChangeListener: ViewTreeObserver.OnWindowFocusChangeListener? = null
-  
+  private var overlayContainer: FrameLayout? = null
+  private var lifecycleCallbacks: Application.ActivityLifecycleCallbacks? = null
+  private var componentCallbacks: ComponentCallbacks2? = null
+  private var isAppInBackground = false
+
   private fun setupOverlay() {
     currentActivity.runOnUiThread {
       if (overlayView != null) return@runOnUiThread
@@ -35,34 +43,90 @@ class PrivacyImageModule : Module() {
           ViewGroup.LayoutParams.MATCH_PARENT
         )
         alpha = 0f
-        elevation = Float.MAX_VALUE
       }
-
-      val rootView = currentActivity.window.decorView as ViewGroup
-      rootView.addView(overlay)
       overlayView = overlay
 
-      val listener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
-        overlay.alpha = if (hasFocus) 0f else 1f
+      val container = FrameLayout(currentActivity).apply {
+        layoutParams = ViewGroup.LayoutParams(
+          ViewGroup.LayoutParams.MATCH_PARENT,
+          ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        addView(overlay)
       }
-      rootView.viewTreeObserver.addOnWindowFocusChangeListener(listener)
-      focusChangeListener = listener
+      overlayContainer = container
+
+      val rootView = currentActivity.window.decorView as ViewGroup
+      rootView.addView(container)
+
+      componentCallbacks = object : ComponentCallbacks2 {
+        override fun onTrimMemory(level: Int) {
+          if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            showOverlay()
+          }
+        }
+
+        override fun onConfigurationChanged(newConfig: Configuration) {}
+
+        override fun onLowMemory() {}
+      }
+      currentActivity.application.registerComponentCallbacks(componentCallbacks)
+
+      lifecycleCallbacks = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+        override fun onActivityStarted(activity: Activity) {}
+        override fun onActivityResumed(activity: Activity) {
+          if (activity == currentActivity) {
+            hideOverlay()
+          }
+        }
+        override fun onActivityPaused(activity: Activity) {
+          if (activity == currentActivity) {
+            showOverlay()
+          }
+        }
+        override fun onActivityStopped(activity: Activity) {}
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+        override fun onActivityDestroyed(activity: Activity) {}
+      }
+      currentActivity.application.registerActivityLifecycleCallbacks(lifecycleCallbacks)
+    }
+  }
+
+  private fun showOverlay() {
+    currentActivity.runOnUiThread {
+      if (!isAppInBackground) {
+        isAppInBackground = true
+        overlayView?.alpha = 1f
+      }
+    }
+  }
+
+  private fun hideOverlay() {
+    currentActivity.runOnUiThread {
+      if (isAppInBackground) {
+        isAppInBackground = false
+        overlayView?.alpha = 0f
+      }
     }
   }
 
   private fun teardownOverlay() {
     currentActivity.runOnUiThread {
+      componentCallbacks?.let {
+        currentActivity.application.unregisterComponentCallbacks(it)
+        componentCallbacks = null
+      }
+      lifecycleCallbacks?.let {
+        currentActivity.application.unregisterActivityLifecycleCallbacks(it)
+        lifecycleCallbacks = null
+      }
       val rootView = currentActivity.window?.decorView as? ViewGroup ?: return@runOnUiThread
-      focusChangeListener?.let {
-        if (rootView.viewTreeObserver.isAlive) {
-          rootView.viewTreeObserver.removeOnWindowFocusChangeListener(it)
-        }
-        focusChangeListener = null
-      }
-      overlayView?.let {
+      overlayContainer?.let {
         rootView.removeView(it)
-        overlayView = null
+        overlayContainer = null
       }
+      overlayView = null
+      isAppInBackground = false
     }
   }
 
